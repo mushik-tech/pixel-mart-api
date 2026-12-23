@@ -1,17 +1,32 @@
 import app from "./app.ts";
-import { connectToMongoDB } from "./config/db.ts";
+import { connectToMongoDB, disconnectFromMongoDB } from "./config/db.ts";
 import config from "./config/env.ts";
 
 const startServer = async () => {
   try {
     await connectToMongoDB();
 
-    app.listen(config.PORT, () => {
-      console.log(`Pixel is running on ${config.PORT}`);
+    const server = app.listen(config.PORT, () => {
+      console.log(`PixelMart API is running on ${config.BETTER_AUTH_URL}`);
     });
+
+    const shutdown = (signal: NodeJS.Signals) => {
+      console.log(`${signal} received. Closing server...`);
+      server.close(() => {
+        void disconnectFromMongoDB()
+          .catch(() => undefined)
+          .finally(() => process.exit(0));
+      });
+    };
+
+    process.on("SIGINT", () => shutdown("SIGINT"));
+    process.on("SIGTERM", () => shutdown("SIGTERM"));
   } catch (error) {
-    console.log(error);
+    console.error(
+      `Failed to start PixelMart API: ${error instanceof Error ? error.message : "Unknown error"}`,
+    );
+    process.exit(1);
   }
 };
 
-startServer();
+void startServer();

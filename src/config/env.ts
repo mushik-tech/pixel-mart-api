@@ -13,17 +13,43 @@ const required = (name: string): string => {
   return value;
 };
 
+const optional = (name: string): string => process.env[name]?.trim() ?? "";
+
+const parseOrigin = (name: string, value: string): string => {
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error("Unsupported protocol");
+    }
+    return parsed.origin;
+  } catch {
+    throw new Error(`${name} must be a valid http(s) URL`);
+  }
+};
+
 const port = Number(process.env.PORT) || 5000;
 
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error("PORT must be between 1 and 65535");
 }
 
-const config = {
+const googleClientId = optional("GOOGLE_CLIENT_ID");
+const googleClientSecret = optional("GOOGLE_CLIENT_SECRET");
+
+const config = Object.freeze({
+  NODE_ENV: process.env.NODE_ENV?.trim() || "development",
   PORT: port,
   MONGODB_URI: required("MONGODB_URI"),
-  CLIENT_URL: required("CLIENT_URL"),
-  DB_NAME: required("DB_NAME")
-};
+  DB_NAME: required("DB_NAME"),
+  CLIENT_URL: parseOrigin("CLIENT_URL", required("CLIENT_URL")),
+  BETTER_AUTH_URL: parseOrigin(
+    "BETTER_AUTH_URL",
+    process.env.BETTER_AUTH_URL?.trim() || `http://localhost:${port}`,
+  ),
+  BETTER_AUTH_SECRET: required("BETTER_AUTH_SECRET"),
+  GOOGLE_CLIENT_ID: googleClientId,
+  GOOGLE_CLIENT_SECRET: googleClientSecret,
+  GOOGLE_AUTH_ENABLED: Boolean(googleClientId && googleClientSecret),
+});
 
 export default config;

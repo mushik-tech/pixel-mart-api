@@ -3,17 +3,15 @@ import config from './env.ts';
 
 const client = new MongoClient(config.MONGODB_URI);
 
-export async function connectToMongoDB() {
-  try {
-    await client.connect();
-    console.log("You successfully connected to MongoDB!");
-    return client;
-  } catch (err) {
-    console.dir(err);
-  }
-}
+export const mongoClient = client;
+export const db = client.db(config.DB_NAME);
 
-export const db = client.db()
+export async function connectToMongoDB() {
+  await client.connect();
+  await db.command({ ping: 1 });
+  console.log('You successfully connected to MongoDB!');
+  return client;
+}
 
 // Call this only when your application terminates
 export async function disconnectFromMongoDB() {
