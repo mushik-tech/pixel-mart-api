@@ -8,6 +8,7 @@ import { errorHandler } from "./middleware/error-handler.ts";
 import { notFoundHandler } from "./middleware/not-found.ts";
 import { auth } from "./modules/auth/auth.ts";
 import { authRouter } from "./modules/auth/routes/auth.routes.ts";
+import { PUBLIC_UPLOADS_DIR } from "./modules/products/services/product-storage.service.ts";
 
 const app: Express = express();
 
@@ -20,6 +21,12 @@ app.use(
     origin: [config.CLIENT_URL],
     credentials: true,
   }),
+);
+
+// Public product images only. Private product files live outside this folder.
+app.use(
+  "/uploads",
+  express.static(PUBLIC_UPLOADS_DIR, { dotfiles: "deny", index: false }),
 );
 
 // Custom auth helpers (providers, current session) are registered before the

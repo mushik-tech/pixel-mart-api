@@ -1,10 +1,12 @@
 import app from "./app.ts";
 import { connectToMongoDB, disconnectFromMongoDB } from "./config/db.ts";
 import config from "./config/env.ts";
+import { ensureStorageDirectories } from "./modules/products/services/product-storage.service.ts";
 
 const startServer = async () => {
   try {
     await connectToMongoDB();
+    await ensureStorageDirectories();
 
     const server = app.listen(config.PORT, () => {
       console.log(`PixelMart API is running on ${config.BETTER_AUTH_URL}`);

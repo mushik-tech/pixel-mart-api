@@ -9,7 +9,8 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/server.js",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "seed": "tsx src/database/seeders/categories.seeder.ts"
   },
   "dependencies": {
     "better-auth": "^1.7.31",
@@ -17,10 +18,12 @@
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
     "jose": "^6.3.1",
-    "mongodb": "^7.10.1"
+    "mongodb": "^7.10.1",
+    "multer": "^2.5.0"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
+    "@types/multer": "^2.3.0",
     "@types/node": "^26.6.12",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2"
