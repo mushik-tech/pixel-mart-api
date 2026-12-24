@@ -4,17 +4,26 @@ import { Long, ObjectId } from "mongodb";
 import { db } from "../../../config/db.ts";
 import { HttpError } from "../../../shared/errors/http-error.ts";
 import {
+  PRODUCT_FILE_RULES,
+  getLatestProductVersion,
+  getProductCategoryId,
   serializeProduct,
   type ProductDocument,
   type ProductVersionContent,
 } from "../models/product.model.ts";
 import type {
   CreateProductInput,
+  UpdateProductFileChanges,
   ValidatedProductFiles,
 } from "../validators/products.validator.ts";
-import { findActiveCategoryById } from "./categories.service.ts";
+import {
+  findActiveCategoryById,
+  findCategoryNameById,
+  findCategoryNamesByIds,
+} from "./categories.service.ts";
 import {
   deleteStoredFiles,
+  getFileExtension,
   storePrivateProductFile,
   storePublicProductImage,
 } from "./product-storage.service.ts";
@@ -32,15 +41,15 @@ function sanitizeOriginalName(filename: string) {
   );
 }
 
-export async function createProduct(
-  sellerId: ObjectId,
-  input: CreateProductInput,
-  files: ValidatedProductFiles,
-) {
-  const seller = await users.findOne(
+async function getSellerAccount(sellerId: ObjectId) {
+  return users.findOne(
     { _id: sellerId },
     { projection: { role: 1, accountStatus: 1, sellerStatus: 1 } },
   );
+}
+
+async function ensureSellerCanPublish(sellerId: ObjectId) {
+  const seller = await getSellerAccount(sellerId);
 
   if (
     !seller ||
@@ -56,6 +65,67 @@ export async function createProduct(
   if (seller.sellerStatus === "suspended") {
     throw new HttpError(403, "Suspended sellers cannot publish products");
   }
+}
+
+async function ensureSellerCanManage(sellerId: ObjectId) {
+  const seller = await getSellerAccount(sellerId);
+
+  if (
+    !seller ||
+    seller.role !== "seller" ||
+    seller.accountStatus !== "active"
+  ) {
+    throw new HttpError(
+      403,
+      "Only active approved sellers can manage products",
+    );
+  }
+
+  if (seller.sellerStatus === "suspended") {
+    throw new HttpError(403, "Suspended sellers cannot manage products");
+  }
+}
+
+export async function listSellerProducts(sellerId: ObjectId) {
+  const documents = await products
+    .find({ sellerId })
+    .sort({ createdAt: -1, _id: -1 })
+    .toArray();
+
+  const categoryNames = await findCategoryNamesByIds(
+    documents.map((document) => getProductCategoryId(document)),
+  );
+
+  return documents.map((document) =>
+    serializeProduct(
+      document,
+      categoryNames.get(getProductCategoryId(document).toHexString()) ?? null,
+    ),
+  );
+}
+
+export async function getSellerProduct(
+  sellerId: ObjectId,
+  productId: ObjectId,
+) {
+  const product = await products.findOne({ _id: productId, sellerId });
+
+  if (!product) {
+    throw new HttpError(404, "Product not found");
+  }
+
+  const categoryName = await findCategoryNameById(
+    getProductCategoryId(product),
+  );
+  return serializeProduct(product, categoryName);
+}
+
+export async function createProduct(
+  sellerId: ObjectId,
+  input: CreateProductInput,
+  files: ValidatedProductFiles,
+) {
+  await ensureSellerCanPublish(sellerId);
 
   const category = await findActiveCategoryById(input.categoryId);
   if (!category) {
@@ -164,11 +234,307 @@ export async function createProduct(
 
     await products.insertOne(document);
 
-    return serializeProduct(document);
+    return serializeProduct(document, category.name);
   } catch (error) {
     await deleteStoredFiles(storedPaths);
     throw error;
   }
+}
+
+export async function updateSellerProduct(
+  sellerId: ObjectId,
+  productId: ObjectId,
+  input: CreateProductInput,
+  declaredFileSize: number,
+  fileChanges: UpdateProductFileChanges,
+) {
+  await ensureSellerCanManage(sellerId);
+
+  const product = await products.findOne({ _id: productId, sellerId });
+  if (!product) {
+    throw new HttpError(404, "Product not found");
+  }
+
+  if (product.status === "suspended" || product.status === "removed") {
+    throw new HttpError(
+      409,
+      "Suspended or removed products can only be reactivated by an Admin",
+    );
+  }
+
+  const category = await findActiveCategoryById(input.categoryId);
+  if (!category) {
+    throw new HttpError(
+      400,
+      "Selected category is not active or does not exist",
+    );
+  }
+
+  const latestVersion = getLatestProductVersion(product);
+  const existingFile = latestVersion?.files?.[0];
+
+  if (!fileChanges.productFile) {
+    if (!existingFile) {
+      throw new HttpError(400, "Digital product file is required");
+    }
+
+    if (Number(existingFile.sizeBytes) !== declaredFileSize) {
+      throw new HttpError(400, "File size does not match the uploaded file");
+    }
+
+    const existingExtension = getFileExtension(existingFile.originalName);
+    if (
+      !PRODUCT_FILE_RULES[input.fileType].extensions.includes(existingExtension)
+    ) {
+      throw new HttpError(
+        400,
+        `Upload a new digital product file matching the selected ${input.fileType} file type`,
+      );
+    }
+  }
+
+  const previousThumbnailUrl =
+    latestVersion?.content.thumbnailUrl ?? product.thumbnailUrl;
+  const previousPreviewImageUrls =
+    latestVersion?.content.previewImageUrls ?? product.previewImageUrls;
+  const existingFileMetadata = existingFile ? { ...existingFile } : null;
+
+  const storedPaths: string[] = [];
+
+  try {
+    let storedProductFile:
+      Awaited<ReturnType<typeof storePrivateProductFile>> | undefined;
+
+    if (fileChanges.productFile) {
+      storedProductFile = await storePrivateProductFile(
+        fileChanges.productFile,
+      );
+      storedPaths.push(storedProductFile.absolutePath);
+    }
+
+    let thumbnailUrl = previousThumbnailUrl;
+    if (fileChanges.thumbnail) {
+      const thumbnail = await storePublicProductImage(fileChanges.thumbnail);
+      storedPaths.push(thumbnail.absolutePath);
+      thumbnailUrl = thumbnail.url;
+    }
+
+    let previewImageUrls = previousPreviewImageUrls;
+    if (fileChanges.previewImages && fileChanges.previewImages.length > 0) {
+      previewImageUrls = [];
+      for (const previewFile of fileChanges.previewImages) {
+        const preview = await storePublicProductImage(previewFile);
+        storedPaths.push(preview.absolutePath);
+        previewImageUrls.push(preview.url);
+      }
+    }
+
+    const now = new Date();
+    const fileSizeBytes =
+      fileChanges.productFile && storedProductFile
+        ? Long.fromNumber(fileChanges.productFile.size)
+        : existingFileMetadata!.sizeBytes;
+
+    const files =
+      fileChanges.productFile && storedProductFile
+        ? [
+            {
+              storageKey: storedProductFile.storageKey,
+              originalName: sanitizeOriginalName(
+                fileChanges.productFile.originalname,
+              ),
+              mimeType:
+                fileChanges.productFile.mimetype || "application/octet-stream",
+              sizeBytes: Long.fromNumber(fileChanges.productFile.size),
+            },
+          ]
+        : existingFileMetadata
+          ? [existingFileMetadata]
+          : [];
+
+    const content: ProductVersionContent = {
+      name: input.name,
+      categoryId: input.categoryId,
+      shortDescription: input.shortDescription,
+      fullDescription: input.fullDescription,
+      thumbnailUrl,
+      previewImageUrls,
+      tags: input.tags,
+      software: [],
+      assetType: null,
+      fileType: input.fileType,
+      fileSizeBytes,
+      regularPrice: input.regularPrice,
+      discountPrice: input.discountPrice,
+    };
+
+    const listingFields = {
+      categoryId: input.categoryId,
+      name: input.name,
+      shortDescription: input.shortDescription,
+      fullDescription: input.fullDescription,
+      thumbnailUrl,
+      previewImageUrls,
+      tags: input.tags,
+      software: [],
+      assetType: null,
+      fileType: input.fileType,
+      fileSizeBytes,
+      regularPrice: input.regularPrice,
+      discountPrice: input.discountPrice,
+      effectivePrice: input.discountPrice ?? input.regularPrice,
+      currency: "BDT" as const,
+    };
+    const workflowFields = {
+      status: "pending" as const,
+      rejectionReason: null,
+      archivedAt: null,
+      submittedAt: now,
+      updatedAt: now,
+    };
+    // Once a product has an approved version, the mirrored listing fields keep
+    // that approved content while a new version waits for review. Before the
+    // first approval, the listing mirrors the latest submission.
+    const mirroredFields =
+      product.currentVersionNumber === null
+        ? { ...listingFields, ...workflowFields }
+        : workflowFields;
+
+    const historyEntry = {
+      action: product.status === "archived" ? "relisted" : "submitted",
+      actorId: sellerId,
+      at: now,
+    };
+
+    const pendingVersion = product.versions.find(
+      (version) => version.status === "pending",
+    );
+
+    let updated: ProductDocument | null;
+
+    if (pendingVersion) {
+      updated = await products.findOneAndUpdate(
+        {
+          _id: productId,
+          sellerId,
+          status: product.status,
+          versions: {
+            $elemMatch: {
+              versionNumber: pendingVersion.versionNumber,
+              status: "pending",
+            },
+          },
+        },
+        {
+          $set: {
+            ...mirroredFields,
+            "versions.$[pending].content": content,
+            "versions.$[pending].files": files,
+            "versions.$[pending].status": "pending",
+            "versions.$[pending].changeSummary": null,
+            "versions.$[pending].submittedAt": now,
+            "versions.$[pending].reviewedBy": null,
+            "versions.$[pending].reviewedAt": null,
+            "versions.$[pending].rejectionReason": null,
+            "versions.$[pending].approvedAt": null,
+            "versions.$[pending].supersededAt": null,
+          },
+          $push: { moderationHistory: historyEntry },
+        },
+        {
+          arrayFilters: [
+            { "pending.versionNumber": pendingVersion.versionNumber },
+          ],
+          returnDocument: "after",
+        },
+      );
+    } else {
+      const nextVersionNumber =
+        Math.max(
+          ...product.versions.map((version) => version.versionNumber),
+          0,
+        ) + 1;
+      const newVersion = {
+        versionNumber: nextVersionNumber,
+        status: "pending" as const,
+        content,
+        files,
+        changeSummary: null,
+        submittedAt: now,
+        reviewedBy: null,
+        reviewedAt: null,
+        rejectionReason: null,
+        approvedAt: null,
+        supersededAt: null,
+      };
+
+      updated = await products.findOneAndUpdate(
+        { _id: productId, sellerId, status: product.status },
+        {
+          $set: mirroredFields,
+          $push: { versions: newVersion, moderationHistory: historyEntry },
+        },
+        { returnDocument: "after" },
+      );
+    }
+
+    if (!updated) {
+      throw new HttpError(
+        409,
+        "Product changed while saving. Please try again.",
+      );
+    }
+
+    return serializeProduct(updated, category.name);
+  } catch (error) {
+    await deleteStoredFiles(storedPaths);
+    throw error;
+  }
+}
+
+export async function archiveSellerProduct(
+  sellerId: ObjectId,
+  productId: ObjectId,
+) {
+  await ensureSellerCanManage(sellerId);
+
+  const product = await products.findOne({ _id: productId, sellerId });
+  if (!product) {
+    throw new HttpError(404, "Product not found");
+  }
+
+  if (product.status === "archived") {
+    throw new HttpError(409, "Product is already archived");
+  }
+
+  const now = new Date();
+  const updated = await products.findOneAndUpdate(
+    { _id: productId, sellerId, status: { $ne: "archived" } },
+    {
+      $set: {
+        status: "archived",
+        archivedAt: now,
+        updatedAt: now,
+      },
+      $push: {
+        moderationHistory: {
+          action: "archived",
+          actorId: sellerId,
+          at: now,
+        },
+      },
+    },
+    { returnDocument: "after" },
+  );
+
+  if (!updated) {
+    throw new HttpError(409, "Product is already archived");
+  }
+
+  return serializeProduct(
+    updated,
+    await findCategoryNameById(getProductCategoryId(updated)),
+  );
 }
 
 export async function approveProduct(productId: ObjectId, adminId: ObjectId) {
@@ -187,11 +553,28 @@ export async function approveProduct(productId: ObjectId, adminId: ObjectId) {
   }
 
   const now = new Date();
+  const content = pendingVersion.content;
   const setFields: Record<string, unknown> = {
     status: "approved",
     currentVersionNumber: pendingVersion.versionNumber,
+    categoryId: content.categoryId,
+    name: content.name,
+    shortDescription: content.shortDescription,
+    fullDescription: content.fullDescription,
+    thumbnailUrl: content.thumbnailUrl,
+    previewImageUrls: content.previewImageUrls,
+    tags: content.tags,
+    software: content.software ?? [],
+    assetType: content.assetType ?? null,
+    fileType: content.fileType,
+    fileSizeBytes: content.fileSizeBytes,
+    regularPrice: content.regularPrice,
+    discountPrice: content.discountPrice,
+    effectivePrice: content.discountPrice ?? content.regularPrice,
+    currency: "BDT",
     approvedAt: now,
     rejectionReason: null,
+    archivedAt: null,
     updatedAt: now,
     "versions.$[pending].status": "approved",
     "versions.$[pending].approvedAt": now,
@@ -242,5 +625,8 @@ export async function approveProduct(productId: ObjectId, adminId: ObjectId) {
     throw new HttpError(409, "Product is no longer pending");
   }
 
-  return serializeProduct(updated);
+  return serializeProduct(
+    updated,
+    await findCategoryNameById(getProductCategoryId(updated)),
+  );
 }

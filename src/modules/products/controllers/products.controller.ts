@@ -7,8 +7,53 @@ import { cleanupUploadedFiles } from "../services/product-storage.service.ts";
 import {
   validateCreateProduct,
   validateProductId,
+  validateUpdateProduct,
   type ProductUploadFiles,
 } from "../validators/products.validator.ts";
+
+export async function listMyProducts(
+  request: Request,
+  response: Response,
+  next: NextFunction,
+) {
+  try {
+    if (!request.user) {
+      throw new HttpError(401, "Authentication required");
+    }
+
+    const products = await productsService.listSellerProducts(
+      new ObjectId(request.user.id),
+    );
+
+    response.status(200).json({
+      success: true,
+      data: { products, total: products.length },
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getMyProduct(
+  request: Request,
+  response: Response,
+  next: NextFunction,
+) {
+  try {
+    if (!request.user) {
+      throw new HttpError(401, "Authentication required");
+    }
+
+    const product = await productsService.getSellerProduct(
+      new ObjectId(request.user.id),
+      validateProductId(request.params.id),
+    );
+
+    response.status(200).json({ success: true, data: { product } });
+  } catch (error) {
+    next(error);
+  }
+}
 
 export async function createProduct(
   request: Request,
@@ -35,6 +80,58 @@ export async function createProduct(
     next(error);
   } finally {
     await cleanupUploadedFiles(request.files);
+  }
+}
+
+export async function updateProduct(
+  request: Request,
+  response: Response,
+  next: NextFunction,
+) {
+  try {
+    if (!request.user) {
+      throw new HttpError(401, "Authentication required");
+    }
+
+    const productId = validateProductId(request.params.id);
+    const validated = validateUpdateProduct(
+      (request.body ?? {}) as Record<string, unknown>,
+      request.files as ProductUploadFiles | undefined,
+    );
+    const product = await productsService.updateSellerProduct(
+      new ObjectId(request.user.id),
+      productId,
+      validated.input,
+      validated.declaredFileSize,
+      validated.files,
+    );
+
+    response.status(200).json({ success: true, data: { product } });
+  } catch (error) {
+    next(error);
+  } finally {
+    await cleanupUploadedFiles(request.files);
+  }
+}
+
+export async function archiveProduct(
+  request: Request,
+  response: Response,
+  next: NextFunction,
+) {
+  try {
+    if (!request.user) {
+      throw new HttpError(401, "Authentication required");
+    }
+
+    const product = await productsService.archiveSellerProduct(
+      new ObjectId(request.user.id),
+      validateProductId(request.params.id),
+    );
+
+    response.status(200).json({ success: true, data: { product } });
+  } catch (error) {
+    next(error);
   }
 }
 

@@ -21,7 +21,7 @@ export type ProductUploadFiles = {
   productFile?: Express.Multer.File[];
 };
 
-export type CreateProductInput = {
+export type ProductFieldsInput = {
   name: string;
   categoryId: ObjectId;
   shortDescription: string;
@@ -32,6 +32,8 @@ export type CreateProductInput = {
   fileType: ProductFileType;
 };
 
+export type CreateProductInput = ProductFieldsInput;
+
 export type ValidatedProductFiles = {
   thumbnail: Express.Multer.File;
   previewImages: Express.Multer.File[];
@@ -41,6 +43,18 @@ export type ValidatedProductFiles = {
 export type ValidatedCreateProduct = {
   input: CreateProductInput;
   files: ValidatedProductFiles;
+};
+
+export type UpdateProductFileChanges = {
+  thumbnail?: Express.Multer.File;
+  previewImages?: Express.Multer.File[];
+  productFile?: Express.Multer.File;
+};
+
+export type ValidatedUpdateProduct = {
+  input: ProductFieldsInput;
+  declaredFileSize: number;
+  files: UpdateProductFileChanges;
 };
 
 function readText(value: unknown): string {
@@ -123,6 +137,15 @@ function parseTags(value: unknown): string[] {
   return tags;
 }
 
+function parseDeclaredFileSize(value: unknown): number {
+  const declaredFileSize = readText(value);
+  if (!/^\d+$/.test(declaredFileSize) || Number(declaredFileSize) <= 0) {
+    throw new HttpError(400, "File size is required");
+  }
+
+  return Number(declaredFileSize);
+}
+
 function extensionOf(filename: string): string {
   const index = filename.lastIndexOf(".");
   return index >= 0 ? filename.slice(index + 1).toLowerCase() : "";
@@ -158,28 +181,43 @@ function isAllowedImage(file: Express.Multer.File, label: string): void {
   }
 }
 
-function requireSingleFile(
-  files: ProductUploadFiles | undefined,
-  field: keyof ProductUploadFiles,
-  label: string,
-): Express.Multer.File {
-  const matches = files?.[field] ?? [];
+function validateProductFile(
+  productFile: Express.Multer.File,
+  fileType: ProductFileType,
+): void {
+  const productExtension = extensionOf(productFile.originalname);
+  const rules = PRODUCT_FILE_RULES[fileType];
 
-  if (matches.length === 0) {
-    throw new HttpError(400, `${label} is required`);
+  if (!rules.extensions.includes(productExtension)) {
+    throw new HttpError(
+      400,
+      `Digital product file must match the selected ${fileType} file type`,
+    );
   }
 
-  if (matches.length > 1) {
-    throw new HttpError(400, `Only one ${label.toLowerCase()} may be uploaded`);
+  const productMime = productFile.mimetype.toLowerCase();
+  if (
+    !GENERIC_MIME_TYPES.has(productMime) &&
+    !rules.mimeTypes.includes(productMime)
+  ) {
+    throw new HttpError(
+      400,
+      `File content type is not permitted for ${fileType}`,
+    );
   }
 
-  return matches[0];
+  if (productFile.size <= 0) {
+    throw new HttpError(400, "Digital product file cannot be empty");
+  }
+
+  if (productFile.size > MAX_PRODUCT_FILE_SIZE_BYTES) {
+    throw new HttpError(400, "Digital product file must be 100 MB or smaller");
+  }
 }
 
-export function validateCreateProduct(
+function validateProductFields(
   body: Record<string, unknown>,
-  files: ProductUploadFiles | undefined,
-): ValidatedCreateProduct {
+): ProductFieldsInput {
   const name = readText(body.name);
   if (!name) {
     throw new HttpError(400, "Product name is required");
@@ -241,6 +279,55 @@ export function validateCreateProduct(
   }
   const fileType = fileTypeValue as ProductFileType;
 
+  return {
+    name,
+    categoryId,
+    shortDescription,
+    fullDescription,
+    regularPrice,
+    discountPrice,
+    tags,
+    fileType,
+  };
+}
+
+function requireSingleFile(
+  files: ProductUploadFiles | undefined,
+  field: keyof ProductUploadFiles,
+  label: string,
+): Express.Multer.File {
+  const matches = files?.[field] ?? [];
+
+  if (matches.length === 0) {
+    throw new HttpError(400, `${label} is required`);
+  }
+
+  if (matches.length > 1) {
+    throw new HttpError(400, `Only one ${label.toLowerCase()} may be uploaded`);
+  }
+
+  return matches[0];
+}
+
+function validatePreviewImages(files: Express.Multer.File[]): void {
+  if (files.length > MAX_PREVIEW_IMAGES) {
+    throw new HttpError(
+      400,
+      `Upload at most ${MAX_PREVIEW_IMAGES} preview images`,
+    );
+  }
+
+  files.forEach((file, index) =>
+    isAllowedImage(file, `Preview image ${index + 1}`),
+  );
+}
+
+export function validateCreateProduct(
+  body: Record<string, unknown>,
+  files: ProductUploadFiles | undefined,
+): ValidatedCreateProduct {
+  const input = validateProductFields(body);
+
   const thumbnail = requireSingleFile(files, "thumbnail", "Thumbnail image");
   isAllowedImage(thumbnail, "Thumbnail image");
 
@@ -248,74 +335,69 @@ export function validateCreateProduct(
   if (previewImages.length === 0) {
     throw new HttpError(400, "At least one preview image is required");
   }
-  if (previewImages.length > MAX_PREVIEW_IMAGES) {
-    throw new HttpError(
-      400,
-      `Upload at most ${MAX_PREVIEW_IMAGES} preview images`,
-    );
-  }
-  previewImages.forEach((file, index) =>
-    isAllowedImage(file, `Preview image ${index + 1}`),
-  );
+  validatePreviewImages(previewImages);
 
   const productFile = requireSingleFile(
     files,
     "productFile",
     "Digital product file",
   );
+  validateProductFile(productFile, input.fileType);
 
-  const productExtension = extensionOf(productFile.originalname);
-  const rules = PRODUCT_FILE_RULES[fileType];
-
-  if (!rules.extensions.includes(productExtension)) {
-    throw new HttpError(
-      400,
-      `Digital product file must match the selected ${fileType} file type`,
-    );
-  }
-
-  const productMime = productFile.mimetype.toLowerCase();
-  if (
-    !GENERIC_MIME_TYPES.has(productMime) &&
-    !rules.mimeTypes.includes(productMime)
-  ) {
-    throw new HttpError(
-      400,
-      `File content type is not permitted for ${fileType}`,
-    );
-  }
-
-  if (productFile.size <= 0) {
-    throw new HttpError(400, "Digital product file cannot be empty");
-  }
-
-  if (productFile.size > MAX_PRODUCT_FILE_SIZE_BYTES) {
-    throw new HttpError(400, "Digital product file must be 100 MB or smaller");
-  }
-
-  const declaredFileSize = readText(body.fileSize);
-  if (!/^\d+$/.test(declaredFileSize) || Number(declaredFileSize) <= 0) {
-    throw new HttpError(400, "File size is required");
-  }
-
-  if (Number(declaredFileSize) !== productFile.size) {
+  const declaredFileSize = parseDeclaredFileSize(body.fileSize);
+  if (declaredFileSize !== productFile.size) {
     throw new HttpError(400, "File size does not match the uploaded file");
   }
 
   return {
-    input: {
-      name,
-      categoryId,
-      shortDescription,
-      fullDescription,
-      regularPrice,
-      discountPrice,
-      tags,
-      fileType,
-    },
+    input,
     files: {
       thumbnail,
       previewImages,
+      productFile,
+    },
+  };
+}
+
+export function validateUpdateProduct(
+  body: Record<string, unknown>,
+  files: ProductUploadFiles | undefined,
+): ValidatedUpdateProduct {
+  const input = validateProductFields(body);
+  const declaredFileSize = parseDeclaredFileSize(body.fileSize);
+
+  const thumbnailFiles = files?.thumbnail ?? [];
+  if (thumbnailFiles.length > 1) {
+    throw new HttpError(400, "Only one thumbnail image may be uploaded");
+  }
+  const thumbnail = thumbnailFiles[0];
+  if (thumbnail) {
+    isAllowedImage(thumbnail, "Thumbnail image");
+  }
+
+  const previewImages = files?.previewImages ?? [];
+  if (previewImages.length > 0) {
+    validatePreviewImages(previewImages);
+  }
+
+  const productFiles = files?.productFile ?? [];
+  if (productFiles.length > 1) {
+    throw new HttpError(400, "Only one digital product file may be uploaded");
+  }
+  const productFile = productFiles[0];
+  if (productFile) {
+    validateProductFile(productFile, input.fileType);
+    if (declaredFileSize !== productFile.size) {
+      throw new HttpError(400, "File size does not match the uploaded file");
+    }
+  }
+
+  return {
+    input,
+    declaredFileSize,
+    files: {
+      thumbnail,
+      previewImages: previewImages.length > 0 ? previewImages : undefined,
       productFile,
     },
   };

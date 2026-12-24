@@ -128,26 +128,62 @@ export interface ProductDocument {
   updatedAt: Date;
 }
 
-export function serializeProduct(product: ProductDocument) {
+export function getLatestProductVersion(
+  product: ProductDocument,
+): ProductVersion | null {
+  return product.versions.reduce<ProductVersion | null>(
+    (latest, version) =>
+      !latest || version.versionNumber > latest.versionNumber
+        ? version
+        : latest,
+    null,
+  );
+}
+
+export function getProductCategoryId(product: ProductDocument): ObjectId {
+  const latestVersion = getLatestProductVersion(product);
+  return latestVersion?.content.categoryId ?? product.categoryId;
+}
+
+export function serializeProduct(
+  product: ProductDocument,
+  categoryName: string | null = null,
+) {
+  const latestVersion = getLatestProductVersion(product);
+  const content = latestVersion?.content;
+  const primaryFile = latestVersion?.files?.[0];
+  const regularPrice = content?.regularPrice ?? product.regularPrice;
+  const discountPrice =
+    content !== undefined ? content.discountPrice : product.discountPrice;
+
   return {
     id: product._id.toHexString(),
     sellerId: product.sellerId.toHexString(),
-    categoryId: product.categoryId.toHexString(),
-    name: product.name,
-    shortDescription: product.shortDescription,
-    fullDescription: product.fullDescription,
-    thumbnailUrl: product.thumbnailUrl,
-    previewImageUrls: product.previewImageUrls,
-    tags: product.tags,
-    fileType: product.fileType,
-    fileSizeBytes: Number(product.fileSizeBytes),
-    regularPrice: product.regularPrice,
-    discountPrice: product.discountPrice,
-    effectivePrice: product.effectivePrice,
+    categoryId: (content?.categoryId ?? product.categoryId).toHexString(),
+    categoryName,
+    name: content?.name ?? product.name,
+    shortDescription: content?.shortDescription ?? product.shortDescription,
+    fullDescription: content?.fullDescription ?? product.fullDescription,
+    thumbnailUrl: content?.thumbnailUrl ?? product.thumbnailUrl,
+    previewImageUrls:
+      content?.previewImageUrls ?? product.previewImageUrls ?? [],
+    tags: content?.tags ?? product.tags,
+    fileType: content?.fileType ?? product.fileType,
+    fileSizeBytes: Number(content?.fileSizeBytes ?? product.fileSizeBytes),
+    fileName: primaryFile?.originalName ?? null,
+    regularPrice,
+    discountPrice,
+    effectivePrice: discountPrice ?? regularPrice,
     currency: product.currency,
     status: product.status,
     currentVersionNumber: product.currentVersionNumber,
     rejectionReason: product.rejectionReason,
+    salesCount: product.salesCount ?? 0,
+    ratingSummary: product.ratingSummary ?? { average: 0, count: 0 },
+    archivedAt:
+      product.archivedAt instanceof Date
+        ? product.archivedAt.toISOString()
+        : null,
     submittedAt:
       product.submittedAt instanceof Date
         ? product.submittedAt.toISOString()

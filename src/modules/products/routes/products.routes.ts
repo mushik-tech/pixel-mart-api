@@ -6,11 +6,29 @@ import {
 } from "../../../middleware/auth/require-auth.ts";
 import {
   approveProduct,
+  archiveProduct,
   createProduct,
+  getMyProduct,
+  listMyProducts,
+  updateProduct,
 } from "../controllers/products.controller.ts";
 import { handleProductUpload } from "../services/product-upload.service.ts";
 
 export const productsRouter: Router = Router();
+
+productsRouter.get(
+  "/mine",
+  verifyToken,
+  authorizeRoles("seller"),
+  listMyProducts,
+);
+
+productsRouter.get(
+  "/mine/:id",
+  verifyToken,
+  authorizeRoles("seller"),
+  getMyProduct,
+);
 
 productsRouter.post(
   "/",
@@ -18,6 +36,29 @@ productsRouter.post(
   authorizeRoles("seller"),
   handleProductUpload,
   createProduct,
+);
+
+productsRouter.patch(
+  "/:id",
+  verifyToken,
+  authorizeRoles("seller"),
+  handleProductUpload,
+  updateProduct,
+);
+
+productsRouter.put(
+  "/:id",
+  verifyToken,
+  authorizeRoles("seller"),
+  handleProductUpload,
+  updateProduct,
+);
+
+productsRouter.delete(
+  "/:id",
+  verifyToken,
+  authorizeRoles("seller"),
+  archiveProduct,
 );
 
 export const adminProductsRouter: Router = Router();
