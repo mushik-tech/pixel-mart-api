@@ -1,11 +1,15 @@
 import app from "./app.ts";
 import { connectToMongoDB, disconnectFromMongoDB } from "./config/db.ts";
 import config from "./config/env.ts";
+import { ensureDiscoveryIndexes } from "./modules/discovery/services/discovery.service.ts";
 import { ensureStorageDirectories } from "./modules/products/services/product-storage.service.ts";
+import { ensureSellerApplicationIndexes } from "./modules/seller-applications/services/seller-applications.service.ts";
 
 const startServer = async () => {
   try {
     await connectToMongoDB();
+    await ensureDiscoveryIndexes();
+    await ensureSellerApplicationIndexes();
     await ensureStorageDirectories();
 
     const server = app.listen(config.PORT, () => {

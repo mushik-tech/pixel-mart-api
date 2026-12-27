@@ -13,6 +13,20 @@ export function getFileExtension(filename: string): string {
   return index >= 0 ? filename.slice(index + 1).toLowerCase() : "";
 }
 
+export function getPrivateProductFilePath(storageKey: string): string | null {
+  if (!storageKey.startsWith("products/")) return null;
+  const filename = path.basename(storageKey);
+  if (!filename || filename === "." || filename === "..") return null;
+  return path.join(PRIVATE_PRODUCT_DIR, filename);
+}
+
+export function getPublicProductImagePath(url: string): string | null {
+  if (!url.startsWith("/uploads/products/")) return null;
+  const filename = path.basename(url);
+  if (!filename || filename === "." || filename === "..") return null;
+  return path.join(PUBLIC_PRODUCT_DIR, filename);
+}
+
 export async function ensureStorageDirectories() {
   await Promise.all([
     mkdir(PRODUCT_TEMP_DIR, { recursive: true }),

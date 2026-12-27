@@ -24,12 +24,24 @@ import {
 import {
   deleteStoredFiles,
   getFileExtension,
+  getPrivateProductFilePath,
+  getPublicProductImagePath,
   storePrivateProductFile,
   storePublicProductImage,
 } from "./product-storage.service.ts";
 
 const products = db.collection<ProductDocument>("products");
 const users = db.collection("users");
+const orders = db.collection("orders");
+const payments = db.collection("payments");
+const purchases = db.collection("purchases");
+type CartDocument = {
+  items: { productId: ObjectId; quantity?: number; addedAt?: Date }[];
+  updatedAt?: Date;
+};
+
+const reviews = db.collection("reviews");
+const carts = db.collection<CartDocument>("carts");
 
 function sanitizeOriginalName(filename: string) {
   return (
@@ -39,6 +51,62 @@ function sanitizeOriginalName(filename: string) {
       .trim()
       .slice(0, 200) || "product-file"
   );
+}
+
+function sellerDisplayName(name: unknown) {
+  return typeof name === "string" && name.trim()
+    ? name.trim()
+    : "Unknown seller";
+}
+
+function sellerEmail(email: unknown) {
+  return typeof email === "string" ? email : null;
+}
+
+async function serializeAdminProduct(product: ProductDocument) {
+  const [categoryName, seller] = await Promise.all([
+    findCategoryNameById(getProductCategoryId(product)),
+    users.findOne(
+      { _id: product.sellerId },
+      { projection: { name: 1, email: 1 } },
+    ),
+  ]);
+
+  return {
+    ...serializeProduct(product, categoryName),
+    sellerName: sellerDisplayName(seller?.name),
+    sellerEmail: sellerEmail(seller?.email),
+  };
+}
+
+function getProductStoredPaths(product: ProductDocument): string[] {
+  const storedPaths = new Set<string>();
+
+  for (const version of product.versions ?? []) {
+    for (const file of version.files ?? []) {
+      const filePath = getPrivateProductFilePath(file.storageKey);
+      if (filePath) storedPaths.add(filePath);
+    }
+
+    for (const url of [
+      version.content?.thumbnailUrl,
+      ...(version.content?.previewImageUrls ?? []),
+    ]) {
+      if (!url) continue;
+      const imagePath = getPublicProductImagePath(url);
+      if (imagePath) storedPaths.add(imagePath);
+    }
+  }
+
+  for (const url of [
+    product.thumbnailUrl,
+    ...(product.previewImageUrls ?? []),
+  ]) {
+    const imagePath = getPublicProductImagePath(url);
+    if (imagePath) storedPaths.add(imagePath);
+  }
+
+  return [...storedPaths];
 }
 
 async function getSellerAccount(sellerId: ObjectId) {
@@ -102,6 +170,54 @@ export async function listSellerProducts(sellerId: ObjectId) {
       categoryNames.get(getProductCategoryId(document).toHexString()) ?? null,
     ),
   );
+}
+
+export async function listAdminProducts() {
+  const documents = await products
+    .find({})
+    .sort({ submittedAt: -1, createdAt: -1, _id: -1 })
+    .toArray();
+
+  if (documents.length === 0) return [];
+
+  const categoryNames = await findCategoryNamesByIds(
+    documents.map((document) => getProductCategoryId(document)),
+  );
+  const sellerIds = [
+    ...new Map(
+      documents.map((document) => [
+        document.sellerId.toHexString(),
+        document.sellerId,
+      ]),
+    ).values(),
+  ];
+  const sellerDocuments = await users
+    .find({ _id: { $in: sellerIds } }, { projection: { name: 1, email: 1 } })
+    .toArray();
+  const sellersById = new Map(
+    sellerDocuments.map((seller) => [seller._id.toHexString(), seller]),
+  );
+
+  return documents.map((document) => {
+    const seller = sellersById.get(document.sellerId.toHexString());
+    return {
+      ...serializeProduct(
+        document,
+        categoryNames.get(getProductCategoryId(document).toHexString()) ?? null,
+      ),
+      sellerName: sellerDisplayName(seller?.name),
+      sellerEmail: sellerEmail(seller?.email),
+    };
+  });
+}
+
+export async function getAdminProduct(productId: ObjectId) {
+  const product = await products.findOne({ _id: productId });
+  if (!product) {
+    throw new HttpError(404, "Product not found");
+  }
+
+  return serializeAdminProduct(product);
 }
 
 export async function getSellerProduct(
@@ -537,6 +653,156 @@ export async function archiveSellerProduct(
   );
 }
 
+export async function rejectAdminProduct(
+  productId: ObjectId,
+  adminId: ObjectId,
+  reason: string,
+) {
+  const product = await products.findOne({ _id: productId });
+
+  if (!product) {
+    throw new HttpError(404, "Product not found");
+  }
+
+  const pendingVersion = product.versions.find(
+    (version) => version.status === "pending",
+  );
+
+  if (product.status !== "pending" || !pendingVersion) {
+    throw new HttpError(409, "Only pending products can be rejected");
+  }
+
+  const now = new Date();
+  const updated = await products.findOneAndUpdate(
+    {
+      _id: productId,
+      status: "pending",
+      versions: {
+        $elemMatch: {
+          versionNumber: pendingVersion.versionNumber,
+          status: "pending",
+        },
+      },
+    },
+    {
+      $set: {
+        status: "rejected",
+        rejectionReason: reason,
+        updatedAt: now,
+        "versions.$[pending].status": "rejected",
+        "versions.$[pending].rejectionReason": reason,
+        "versions.$[pending].reviewedBy": adminId,
+        "versions.$[pending].reviewedAt": now,
+      },
+      $push: {
+        moderationHistory: {
+          action: "rejected",
+          reason,
+          actorId: adminId,
+          at: now,
+        },
+      },
+    },
+    {
+      arrayFilters: [{ "pending.versionNumber": pendingVersion.versionNumber }],
+      returnDocument: "after",
+    },
+  );
+
+  if (!updated) {
+    throw new HttpError(409, "Product is no longer pending");
+  }
+
+  return serializeAdminProduct(updated);
+}
+
+export async function archiveAdminProduct(
+  productId: ObjectId,
+  adminId: ObjectId,
+) {
+  const product = await products.findOne({ _id: productId });
+
+  if (!product) {
+    throw new HttpError(404, "Product not found");
+  }
+
+  if (product.status === "archived") {
+    throw new HttpError(409, "Product is already archived");
+  }
+
+  const now = new Date();
+  const updated = await products.findOneAndUpdate(
+    { _id: productId, status: { $ne: "archived" } },
+    {
+      $set: {
+        status: "archived",
+        archivedAt: now,
+        updatedAt: now,
+      },
+      $push: {
+        moderationHistory: {
+          action: "archived",
+          actorId: adminId,
+          at: now,
+        },
+      },
+    },
+    { returnDocument: "after" },
+  );
+
+  if (!updated) {
+    throw new HttpError(409, "Product is already archived");
+  }
+
+  return serializeAdminProduct(updated);
+}
+
+export async function deleteAdminProduct(productId: ObjectId) {
+  const product = await products.findOne({ _id: productId });
+
+  if (!product) {
+    throw new HttpError(404, "Product not found");
+  }
+
+  const [order, payment, purchase, review] = await Promise.all([
+    orders.findOne(
+      { "items.productId": productId },
+      { projection: { _id: 1 } },
+    ),
+    payments.findOne(
+      { $or: [{ productId }, { "items.productId": productId }] },
+      { projection: { _id: 1 } },
+    ),
+    purchases.findOne({ productId }, { projection: { _id: 1 } }),
+    reviews.findOne({ productId }, { projection: { _id: 1 } }),
+  ]);
+
+  if (product.salesCount > 0 || order || payment || purchase || review) {
+    throw new HttpError(
+      409,
+      "Product has purchase or financial records and cannot be permanently deleted. Archive it instead.",
+    );
+  }
+
+  const storedPaths = getProductStoredPaths(product);
+  const deleted = await products.findOneAndDelete({ _id: productId });
+
+  if (!deleted) {
+    throw new HttpError(404, "Product not found");
+  }
+
+  await carts.updateMany(
+    { "items.productId": productId },
+    {
+      $pull: { items: { productId } },
+      $set: { updatedAt: new Date() },
+    },
+  );
+  await deleteStoredFiles(storedPaths);
+
+  return { id: productId.toHexString(), deleted: true };
+}
+
 export async function approveProduct(productId: ObjectId, adminId: ObjectId) {
   const product = await products.findOne({ _id: productId });
 
@@ -625,8 +891,5 @@ export async function approveProduct(productId: ObjectId, adminId: ObjectId) {
     throw new HttpError(409, "Product is no longer pending");
   }
 
-  return serializeProduct(
-    updated,
-    await findCategoryNameById(getProductCategoryId(updated)),
-  );
+  return serializeAdminProduct(updated);
 }

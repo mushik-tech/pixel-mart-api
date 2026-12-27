@@ -10,7 +10,8 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
-    "seed": "tsx src/database/seeders/categories.seeder.ts"
+    "seed": "tsx src/database/seeders/categories.seeder.ts",
+    "seed:products": "tsx src/database/seeders/products.seeder.ts"
   },
   "dependencies": {
     "better-auth": "^1.7.31",

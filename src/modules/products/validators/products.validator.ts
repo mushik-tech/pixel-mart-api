@@ -69,6 +69,20 @@ export function validateProductId(value: unknown): ObjectId {
   return new ObjectId(value);
 }
 
+export function validateRejectionReason(value: unknown): string {
+  const reason = readText(value);
+  if (!reason) {
+    throw new HttpError(400, "Rejection reason is required");
+  }
+  if (reason.length > 500) {
+    throw new HttpError(
+      400,
+      "Rejection reason must be 500 characters or fewer",
+    );
+  }
+  return reason;
+}
+
 function parsePriceToPoisha(value: unknown, label: string): number {
   const text =
     typeof value === "string"
