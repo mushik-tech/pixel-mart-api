@@ -16,28 +16,23 @@ app.disable("x-powered-by");
 
 app.use(
   cors({
-    // Only the configured client origin receives CORS headers. Credentials are
-    // enabled so the Better Auth session cookie works across ports/domains.
     origin: [config.CLIENT_URL],
     credentials: true,
   }),
 );
 
-// Public product images only. Private product files live outside this folder.
 app.use(
   "/uploads",
   express.static(PUBLIC_UPLOADS_DIR, { dotfiles: "deny", index: false }),
 );
 
-// Custom auth helpers (providers, current session) are registered before the
-// Better Auth catch-all so they take precedence.
-app.use("/api/auth", authRouter);
 
-// Better Auth owns the remaining /api/auth/* endpoints. Register the handler
-// before express.json() so Better Auth can read the raw request body.
+app.use("/api/auth", authRouter);
 app.all("/api/auth/{*path}", toNodeHandler(auth));
 
+
 app.use(express.json({ limit: "1mb" }));
+app.use(express.urlencoded({ extended: false, limit: "1mb" }));
 
 app.use("/api", apiRouter);
 

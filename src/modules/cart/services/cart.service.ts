@@ -253,6 +253,24 @@ export async function addCartItem(userId: ObjectId, productId: ObjectId) {
   return getCartForUser(userId);
 }
 
+/** Best-effort removal of ordered products from the buyer's cart. */
+export async function removeCartItems(
+  userId: ObjectId,
+  productIds: ObjectId[],
+) {
+  if (productIds.length === 0) {
+    return;
+  }
+
+  await carts.updateOne(
+    { userId },
+    {
+      $pull: { items: { productId: { $in: productIds } } },
+      $set: { updatedAt: new Date() },
+    },
+  );
+}
+
 export async function removeCartItem(userId: ObjectId, productId: ObjectId) {
   const updated = await carts.findOneAndUpdate(
     { userId },

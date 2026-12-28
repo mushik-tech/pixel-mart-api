@@ -50,6 +50,10 @@ const config = Object.freeze({
   GOOGLE_CLIENT_ID: googleClientId,
   GOOGLE_CLIENT_SECRET: googleClientSecret,
   GOOGLE_AUTH_ENABLED: Boolean(googleClientId && googleClientSecret),
+  SSLCOMMERZ_STORE_ID: required("SSLCOMMERZ_STORE_ID"),
+  SSLCOMMERZ_STORE_PASS: required("SSLCOMMERZ_STORE_PASS"),
+  SSLCOMMERZ_STORE_IS_LIVE:
+    process.env.SSLCOMMERZ_STORE_IS_LIVE?.trim().toLowerCase() === "true",
 });
 
 export default config;
